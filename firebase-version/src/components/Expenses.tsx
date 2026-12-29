@@ -77,10 +77,10 @@ export default function Expenses() {
   const monthlyAverage = distinctMonthsFiltered > 0 ? Math.round(totalFiltered / distinctMonthsFiltered) : 0;
   const monthlyExpenseEvolution = useMemo(() => {
     const map = new Map<string, number>();
-    expenseRecords.forEach((e) => { if (!e.date) return; const d = new Date(e.date); const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`; map.set(key, (map.get(key) || 0) + e.montant); });
+    filteredExpenses.forEach((e) => { if (!e.date) return; const d = new Date(e.date); const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`; map.set(key, (map.get(key) || 0) + e.montant); });
     const labels = ['Jan', 'Fév', 'Mar', 'Avr', 'Mai', 'Juin', 'Juil', 'Aoû', 'Sep', 'Oct', 'Nov', 'Déc'];
     return Array.from(map.entries()).sort((a, b) => a[0].localeCompare(b[0])).slice(-12).map(([key, montant]) => { const [year, month] = key.split('-'); return { mois: `${labels[Number(month) - 1]} ${year.slice(-2)}`, montant }; });
-  }, [expenseRecords]);
+  }, [filteredExpenses]);
 
   const handleEdit = (expense: ExpenseRecord) => { setEditingExpenseId(expense.id); setShowForm(true); };
   const handleAddNew = () => { setEditingExpenseId(null); setShowForm(true); };
