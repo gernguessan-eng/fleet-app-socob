@@ -18,6 +18,23 @@ function formatFCFA(n: number) {
   return n.toLocaleString('fr-FR') + ' FCFA';
 }
 
+// Série mensuelle (12 derniers mois présents dans les données), triée chronologiquement.
+function monthlySeries(list: { date: string; montant: number }[]) {
+  const map = new Map<string, { label: string; cost: number }>();
+  list.forEach((e) => {
+    const d = new Date(e.date);
+    if (isNaN(d.getTime())) return;
+    const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    const entry = map.get(key) || { label: d.toLocaleString('fr-FR', { month: 'short', year: 'numeric' }), cost: 0 };
+    entry.cost += e.montant;
+    map.set(key, entry);
+  });
+  return Array.from(map.entries())
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .map(([, { label, cost }]) => ({ month: label, cost }))
+    .slice(-12);
+}
+
 function getVehicleAge(d: string) {
   if (!d) return 0;
   return new Date().getFullYear() - new Date(d).getFullYear();
@@ -130,6 +147,20 @@ export default function Analytics() {
       totalAffiche: acquisition + maintCost + expenseCost + assurance,
     };
   }).sort((a, b) => b.totalAffiche - a.totalAffiche).slice(0, 8);
+
+  // Évolution mensuelle des dépenses, séparée en deux :
+  //  - véhicules du parc (fiche existante dans « Véhicules ») ;
+  //  - véhicules hors parc (cases « saisie libre » : plaque / engin non enregistré).
+  // Les dépenses sans aucun véhicule identifié ne sont dans aucun des deux graphiques.
+  const parcIds = new Set(vehicles.map((v) => v.id));
+  const expensesParc = expenseRecords.filter((e) => parcIds.has(e.vehicleId));
+  const expensesHorsParc = expenseRecords.filter((e) => !parcIds.has(e.vehicleId) && !!e.vehicule_libre?.trim());
+  const monthlyParc = monthlySeries(expensesParc);
+  const monthlyHorsParc = monthlySeries(expensesHorsParc);
+  const totalHorsParc = expensesHorsParc.reduce((s, e) => s + e.montant, 0);
+  const enginsHorsParc = new Set(expensesHorsParc.map((e) => (e.vehicule_libre || '').trim().toLowerCase())).size;
+  const unidentified = expenseRecords.filter((e) => !parcIds.has(e.vehicleId) && !e.vehicule_libre?.trim());
+  const totalUnidentified = unidentified.reduce((s, e) => s + e.montant, 0);
 
   // Recommendations
   const recommendations: { icon: React.ReactNode; title: string; description: string; priority: 'high' | 'medium' | 'low' }[] = [];
@@ -374,7 +405,7 @@ export default function Analytics() {
       </div>
 
       {/* Expense Category Analysis */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+      <div className="grid grid-cols-1 gap-6">
         <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
           <h3 className="mb-4 text-lg font-semibold text-slate-800">Dépenses par Catégorie</h3>
           {stats.expenseCategoryDistribution.length > 0 ? (
@@ -393,12 +424,16 @@ export default function Analytics() {
             <p className="text-sm text-slate-400">Aucune dépense enregistrée</p>
           )}
         </div>
+      </div>
 
+      {/* Évolution mensuelle : véhicules du parc | véhicules hors parc */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
-          <h3 className="mb-4 text-lg font-semibold text-slate-800">Évolution Mensuelle des Dépenses</h3>
-          {stats.monthlyExpenses.length > 0 ? (
+          <h3 className="mb-1 text-lg font-semibold text-slate-800">Évolution Mensuelle des Dépenses</h3>
+          <p className="mb-4 text-[11px] text-slate-400">Véhicules du parc uniquement</p>
+          {monthlyParc.length > 0 ? (
             <ResponsiveContainer width="100%" height={320}>
-              <BarChart data={stats.monthlyExpenses} margin={{ top: 20 }}>
+              <BarChart data={monthlyParc} margin={{ top: 20 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
                 <XAxis dataKey="month" tick={{ fontSize: 12 }} />
                 <YAxis tick={{ fontSize: 12 }} tickFormatter={(v) => formatNumber(v)} />
@@ -409,7 +444,33 @@ export default function Analytics() {
               </BarChart>
             </ResponsiveContainer>
           ) : (
-            <p className="text-sm text-slate-400">Aucune dépense enregistrée</p>
+            <p className="text-sm text-slate-400">Aucune dépense enregistrée pour les véhicules du parc</p>
+          )}
+          {totalUnidentified > 0 && (
+            <p className="mt-3 text-[11px] text-slate-400">Non affiché : {formatFCFA(totalUnidentified)} ({unidentified.length} dépense(s)) sans véhicule identifié.</p>
+          )}
+        </div>
+
+        <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm" data-testid="monthly-hors-parc">
+          <h3 className="mb-1 text-lg font-semibold text-slate-800">Évolution Mensuelle des Dépenses — Hors parc</h3>
+          <p className="mb-4 text-[11px] text-slate-400">Véhicules / engins hors parc (saisie libre)</p>
+          {monthlyHorsParc.length > 0 ? (
+            <ResponsiveContainer width="100%" height={320}>
+              <BarChart data={monthlyHorsParc} margin={{ top: 20 }}>
+                <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
+                <XAxis dataKey="month" tick={{ fontSize: 12 }} />
+                <YAxis tick={{ fontSize: 12 }} tickFormatter={(v) => formatNumber(v)} />
+                <Tooltip formatter={(value) => [formatFCFA(value as number), 'Dépenses hors parc']} />
+                <Bar dataKey="cost" fill="#f97316" radius={[4, 4, 0, 0]}>
+                  <LabelList dataKey="cost" position="top" style={{ fontSize: 10, fill: '#475569' }} formatter={(v: unknown) => formatNumber(Number(v))} />
+                </Bar>
+              </BarChart>
+            </ResponsiveContainer>
+          ) : (
+            <p className="text-sm text-slate-400">Aucune dépense enregistrée pour des véhicules hors parc</p>
+          )}
+          {monthlyHorsParc.length > 0 && (
+            <p className="mt-3 text-[11px] text-slate-400">Total : {formatFCFA(totalHorsParc)} · {expensesHorsParc.length} dépense(s) · {enginsHorsParc} véhicule(s)/engin(s) hors parc.</p>
           )}
         </div>
       </div>

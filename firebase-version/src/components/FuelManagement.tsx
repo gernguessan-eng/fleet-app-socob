@@ -149,10 +149,35 @@ export default function FuelManagement() {
       }))
       .sort((a, b) => b.Total - a.Total);
 
+    // ── Véhicules hors parc (saisie libre) : évolution mensuelle ──
+    // Dépenses carburant dont le véhicule n'existe pas dans le parc mais a été saisi librement (plaque / engin).
+    const horsParcList = fuelExpenses.filter(e => !vehicleById.has(e.vehicleId) && !!e.vehicule_libre?.trim());
+    const horsParcMonthMap = new Map<string, number>();
+    horsParcList.forEach((e) => {
+      const d = new Date(e.date);
+      if (isNaN(d.getTime())) return;
+      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+      horsParcMonthMap.set(key, (horsParcMonthMap.get(key) || 0) + e.montant);
+    });
+    const horsParcMonthly = Array.from(horsParcMonthMap.entries())
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .slice(-12)
+      .map(([key, value]) => {
+        const [year, month] = key.split('-');
+        const monthLabels = ['Jan', 'Fév', 'Mar', 'Avr', 'Mai', 'Juin', 'Juil', 'Août', 'Sep', 'Oct', 'Nov', 'Déc'];
+        return { mois: `${monthLabels[parseInt(month, 10) - 1]} ${year.slice(-2)}`, montant: value };
+      });
+    const horsParc = {
+      monthly: horsParcMonthly,
+      total: horsParcList.reduce((sum, e) => sum + e.montant, 0),
+      count: horsParcList.length,
+      engins: new Set(horsParcList.map(e => (e.vehicule_libre || '').trim().toLowerCase())).size,
+    };
+
     return { 
       total, count, avg, 
       paymentData, vehicleData, zoneData, unknownTotal, unknownCount, knownTotal: total - unknownTotal,
-      monthlyData, brandData, typeData
+      monthlyData, brandData, typeData, horsParc
     };
   }, [fuelExpenses, vehicles]);
 
@@ -397,6 +422,39 @@ export default function FuelManagement() {
           )}
           {stats.unknownCount > 0 && (
             <p className="mt-3 text-[11px] text-slate-400">Non affiché : {formatFCFA(stats.unknownTotal)} ({stats.unknownCount} plein(s)) sans véhicule du parc identifié (inconnu ou hors parc).</p>
+          )}
+        </div>
+
+        {/* Évolution des consommations des véhicules hors parc (saisie libre), sous l'histogramme par centre */}
+        <div className="col-span-1 lg:col-span-2 rounded-xl border border-slate-200 bg-white p-6 shadow-sm" data-testid="fuel-hors-parc">
+          <h3 className="mb-1 flex items-center gap-2 text-lg font-semibold text-slate-800">
+            <Calendar className="h-5 w-5 text-orange-500" />
+            Évolution mensuelle des consommations — véhicules hors parc
+          </h3>
+          <p className="mb-4 text-[11px] text-slate-400">
+            Dépenses carburant{(periodFrom || periodTo) ? ' de la période' : ''} des véhicules / engins hors parc (saisie libre), non rattachés à un centre
+          </p>
+          {stats.horsParc.monthly.length > 0 ? (
+            <>
+              <div className="h-80 w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={stats.horsParc.monthly} margin={{ top: 25, right: 20, bottom: 10, left: 10 }}>
+                    <CartesianGrid strokeDasharray="3 3" vertical={false} />
+                    <XAxis dataKey="mois" tick={{ fontSize: 12 }} />
+                    <YAxis tickFormatter={(v) => `${Math.round(Number(v) / 1000)}k`} tick={{ fontSize: 12 }} />
+                    <Tooltip formatter={(v: any) => [formatFCFA(Number(v)), 'Carburant hors parc']} />
+                    <Bar dataKey="montant" name="Carburant hors parc" fill="#f97316" radius={[4, 4, 0, 0]}>
+                      <LabelList dataKey="montant" position="top" formatter={(v: any) => `${Math.round(Number(v) / 1000)}k`} style={{ fontSize: 11, fill: '#475569', fontWeight: 600 }} />
+                    </Bar>
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+              <div className="mt-3 rounded-lg bg-orange-50 p-3 text-xs text-orange-800">
+                <strong>Total hors parc :</strong> {formatFCFA(stats.horsParc.total)} — {stats.horsParc.count} plein(s) pour {stats.horsParc.engins} véhicule(s)/engin(s) hors parc.
+              </div>
+            </>
+          ) : (
+            <p className="text-sm text-slate-400">Aucune dépense carburant de véhicule hors parc{(periodFrom || periodTo) ? ' sur cette période' : ''}.</p>
           )}
         </div>
       </div>
