@@ -5,6 +5,7 @@ import { usePersistedState } from '../hooks/usePersistedState';
 import type { SinistreRecord } from '../types/sinistres';
 import { SINISTRE_TYPES, NATURE_DOMMAGE_OPTIONS, RESPONSABILITE_OPTIONS, COMMUNES_SUGGESTIONS } from '../types/sinistres';
 import { parseSpreadsheetFile, getCell, parseAmount, exportRowsToExcel } from '../utils/importExport';
+import { findVehicleByPlate } from '../utils/excelIO';
 import SelectWithOther from './SelectWithOther';
 import SuggestInput from './SuggestInput';
 import { uniqueValues } from '../utils/suggestions';
@@ -139,7 +140,7 @@ export default function Sinistres() {
 
   const buildSinistreFromRow = (row: Record<string, unknown>, index: number): SinistreRecord | null => {
     const plate = getCell(row, ['immatriculation', 'numero_immatriculation', 'plaque', 'vehicule', 'véhicule']);
-    const vehicle = vehicles.find((v) => v.numero_immatriculation.toLowerCase() === plate.toLowerCase());
+    const vehicle = findVehicleByPlate(vehicles, plate);
     if (!vehicle) return null;
     const dateSinistre = getCell(row, ['date_sinistre', 'date sinistre', 'date']) || new Date().toISOString().slice(0, 10);
     return {

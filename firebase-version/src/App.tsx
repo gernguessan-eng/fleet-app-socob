@@ -24,6 +24,7 @@ import { VehicleProvider } from './store/VehicleStore';
 import { DriverProvider } from './store/DriverStore';
 import { CatalogueProvider } from './store/CatalogueStore';
 import { AuthProvider } from './store/AuthContext';
+import SyncStatusBanner from './components/SyncStatusBanner';
 import { DeletionRequestsProvider } from './store/DeletionRequestsStore';
 
 function AppContent({ profile, onLogout }: { profile: UserProfile; onLogout: () => void }) {
@@ -128,6 +129,7 @@ export default function App() {
               <BrowserRouter>
                 <AppContent profile={profile} onLogout={() => logout(profile).then(() => setProfile(null))} />
               </BrowserRouter>
+              <SyncStatusBanner />
             </DeletionRequestsProvider>
           </CatalogueProvider>
         </DriverProvider>

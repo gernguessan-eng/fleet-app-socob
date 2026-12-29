@@ -106,7 +106,7 @@ export default function VehicleList() {
   };
 
   const confirmImport = () => {
-    importVehicles([...vehicles, ...importPreview]);
+    importVehicles(importPreview);
     setImportMessage(`${importPreview.length} véhicule(s) importé(s) avec succès.`);
     setImportPreview([]);
   };

@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Download, Paperclip, Plus, Search, Upload, Pencil, Printer, TrendingUp, X, Wrench } from 'lucide-react';
 import { isMaintenanceDerivedExpense } from '../utils/maintenance';
-import Papa from 'papaparse';
+import { readTabularFile, findVehicleByPlate } from '../utils/excelIO';
 import * as XLSX from 'xlsx';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend, LabelList } from 'recharts';
 import { useVehicles } from '../store/VehicleStore';
@@ -33,9 +33,8 @@ function getCell(row: Record<string, unknown>, keys: string[]) {
 function parseAmount(value: string) { const c = value.replace(/\s/g, '').replace(',', '.').replace(/[A-Za-z]/g, ''); return Number(c) || 0; }
 
 export default function Expenses() {
-  const { vehicles, expenseRecords, addExpenseRecord, updateExpenseRecord, importExpenseRecords, deleteExpenseRecord, getDashboardStats } = useVehicles();
+  const { vehicles, expenseRecords, addExpenseRecord, updateExpenseRecord, importExpenseRecords, deleteExpenseRecord } = useVehicles();
   const { canDeleteExpenses } = useAuth();
-  const stats = getDashboardStats();
   const [showForm, setShowForm] = usePersistedState('fleetgest_draft_expense_form_open', false);
   const [editingExpenseId, setEditingExpenseId] = usePersistedState<string | null>('fleetgest_draft_expense_edit_id', null);
   const editingExpense = editingExpenseId ? expenseRecords.find(e => e.id === editingExpenseId) : undefined;
@@ -67,8 +66,15 @@ export default function Expenses() {
   const knownFreeVehicles = useMemo(() => uniqueValues(expenseRecords.map(e => e.vehicule_libre ?? '')), [expenseRecords]);
   const knownPaiements = useMemo(() => uniqueValues(expenseRecords.map(e => e.mode_paiement), { exclude: [...PAYMENT_OPTIONS, 'Autre'] }), [expenseRecords]);
 
+  // KPI : tous calculés sur les dépenses FILTRÉES (recherche, catégorie, véhicule, période),
+  // pour qu'ils suivent les filtres. Le total général (sans filtre) reste affiché en sous-texte.
   const totalFiltered = filteredExpenses.reduce((sum, e) => sum + e.montant, 0);
-  const monthlyAverage = expenseRecords.length > 0 ? Math.round(stats.totalExpenseCost / Math.max(stats.monthlyExpenses.length, 1)) : 0;
+  const totalAll = expenseRecords.reduce((sum, e) => sum + e.montant, 0);
+  const isFiltered = filteredExpenses.length !== expenseRecords.length;
+  const distinctVehiclesFiltered = new Set(filteredExpenses.map(e => vehicleById.has(e.vehicleId) ? e.vehicleId : `libre:${(e.vehicule_libre || '').trim().toLowerCase()}`)).size;
+  const avgPerVehicleFiltered = distinctVehiclesFiltered > 0 ? Math.round(totalFiltered / distinctVehiclesFiltered) : 0;
+  const distinctMonthsFiltered = new Set(filteredExpenses.filter(e => e.date).map(e => e.date.slice(0, 7))).size;
+  const monthlyAverage = distinctMonthsFiltered > 0 ? Math.round(totalFiltered / distinctMonthsFiltered) : 0;
   const monthlyExpenseEvolution = useMemo(() => {
     const map = new Map<string, number>();
     expenseRecords.forEach((e) => { if (!e.date) return; const d = new Date(e.date); const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`; map.set(key, (map.get(key) || 0) + e.montant); });
@@ -95,7 +101,7 @@ export default function Expenses() {
 
   const buildExpenseFromRow = (row: Record<string, unknown>, index: number): ExpenseRecord | null => {
     const plate = getCell(row, ['immatriculation', 'numero_immatriculation', 'plaque', 'vehicule', 'véhicule']);
-    const vehicle = vehicles.find((item) => item.numero_immatriculation.toLowerCase() === plate.toLowerCase());
+    const vehicle = findVehicleByPlate(vehicles, plate);
     const rawCategory = getCell(row, ['categorie', 'catégorie', 'type', 'nature']);
     const categorie = categoryOptions.includes(rawCategory as ExpenseCategory) ? (rawCategory as ExpenseCategory) : 'Autre';
     const montant = parseAmount(getCell(row, ['montant', 'cout', 'coût', 'prix', 'amount']));
@@ -112,10 +118,7 @@ export default function Expenses() {
   const processImportFile = async (file: File) => {
     setImportMessage('Traitement du fichier en cours...'); setPreview([]);
     try {
-      let rows: Record<string, unknown>[] = [];
-      if (file.name.endsWith('.csv')) { rows = Papa.parse(await file.text(), { header: true, skipEmptyLines: true }).data as Record<string, unknown>[]; }
-      else if (file.name.endsWith('.xls') || file.name.endsWith('.xlsx')) { const wb = XLSX.read(await file.arrayBuffer(), { type: 'array' }); rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]]) as Record<string, unknown>[]; }
-      else { setImportMessage('Format non supporté. Utilisez CSV, XLS ou XLSX.'); return; }
+      const rows = await readTabularFile(file);
       const imported = rows.map((row, index) => buildExpenseFromRow(row, index)).filter((e): e is ExpenseRecord => Boolean(e));
       setPreview(imported);
       setImportMessage(imported.length > 0 ? `${imported.length} dépense(s) valide(s) détectée(s).` : 'Aucune dépense valide détectée.');
@@ -139,11 +142,11 @@ export default function Expenses() {
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-4">
         {[
-          { label: 'Dépenses totales', value: formatMoney(stats.totalExpenseCost) },
-          { label: 'Moyenne par véhicule', value: formatMoney(stats.avgExpensePerVehicle) },
-          { label: 'Moyenne mensuelle', value: formatMoney(monthlyAverage) },
-          { label: 'Filtre affiché', value: formatMoney(totalFiltered) },
-        ].map(k => <div key={k.label} className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm"><p className="text-xs font-medium uppercase tracking-wide text-slate-500">{k.label}</p><p className="mt-2 text-xl font-bold text-slate-900">{k.value}</p></div>)}
+          { label: isFiltered ? 'Dépenses (filtre actif)' : 'Dépenses totales', value: formatMoney(totalFiltered), sub: isFiltered ? `sur ${formatMoney(totalAll)} au total` : `${filteredExpenses.length} ligne(s)` },
+          { label: 'Moyenne par véhicule', value: formatMoney(avgPerVehicleFiltered), sub: `${distinctVehiclesFiltered} véhicule(s) concerné(s)` },
+          { label: 'Moyenne mensuelle', value: formatMoney(monthlyAverage), sub: `sur ${distinctMonthsFiltered} mois` },
+          { label: 'Nombre de dépenses', value: String(filteredExpenses.length), sub: isFiltered ? `sur ${expenseRecords.length} au total` : 'toutes dépenses' },
+        ].map(k => <div key={k.label} className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm"><p className="text-xs font-medium uppercase tracking-wide text-slate-500">{k.label}</p><p className="mt-2 text-xl font-bold text-slate-900">{k.value}</p><p className="mt-1 text-[11px] text-slate-400">{k.sub}</p></div>)}
       </div>
 
       {importMessage && <p className="rounded-lg bg-slate-50 px-4 py-3 text-sm text-slate-600 print:hidden">{importMessage}</p>}

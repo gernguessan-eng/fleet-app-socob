@@ -386,7 +386,7 @@ export default function DriverManagement() {
   };
 
   const confirmImport = () => {
-    importDrivers([...drivers, ...importPreview]);
+    importDrivers(importPreview);
     setImportMessage(`${importPreview.length} chauffeur(s) importé(s) avec succès.`);
     setImportPreview([]);
   };

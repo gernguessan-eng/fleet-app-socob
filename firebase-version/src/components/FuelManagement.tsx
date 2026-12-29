@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { useVehicles } from '../store/VehicleStore';
 import { usePersistedState } from '../hooks/usePersistedState';
-import { getCell, parseAmount, readTabularFile } from '../utils/excelIO';
+import { getCell, parseAmount, readTabularFile, findVehicleByPlate } from '../utils/excelIO';
 import type { ExpenseRecord } from '../types';
 import { 
   Fuel, DollarSign, TrendingUp, Download, Printer, PieChart as PieChartIcon, 
@@ -46,10 +46,15 @@ export default function FuelManagement() {
 
     // By vehicle
     const vehicleById = new Map(vehicles.map(v => [v.id, v]));
+    // Les pleins sans véhicule identifié sont écartés des barres (ils écrasaient l'échelle) ;
+    // leur montant est signalé à part (voir `unknownTotal`).
     const vehicleUsage: Record<string, number> = {};
+    let unknownTotal = 0;
+    let unknownCount = 0;
     fuelExpenses.forEach(e => {
       const v = vehicleById.get(e.vehicleId);
-      const label = v ? v.numero_immatriculation : 'Inconnu';
+      if (!v) { unknownTotal += e.montant; unknownCount += 1; return; }
+      const label = v.numero_immatriculation;
       vehicleUsage[label] = (vehicleUsage[label] || 0) + e.montant;
     });
     const vehicleData = Object.entries(vehicleUsage)
@@ -59,7 +64,7 @@ export default function FuelManagement() {
     // ── Répartition des consommations / zone de travail ──
     // La zone d'une dépense est celle du véhicule auquel elle est affectée (case « Zone de travail » de sa fiche).
     // Les zones qui ont des véhicules affectés mais aucune dépense carburant sur la période restent affichées (0 FCFA).
-    const zoneOf = (v?: (typeof vehicles)[number]) => (v ? (v.zone_travail?.trim() || 'Non renseigné') : 'Véhicule inconnu');
+    const zoneOf = (v: (typeof vehicles)[number]) => v.zone_travail?.trim() || 'Non renseigné';
     const zoneMap = new Map<string, { value: number; count: number; actifs: Set<string>; affectes: number }>();
     const zoneEntry = (z: string) => {
       let e = zoneMap.get(z);
@@ -68,7 +73,9 @@ export default function FuelManagement() {
     };
     vehicles.forEach(v => { zoneEntry(zoneOf(v)).affectes += 1; });
     fuelExpenses.forEach(e => {
-      const entry = zoneEntry(zoneOf(vehicleById.get(e.vehicleId)));
+      const v = vehicleById.get(e.vehicleId);
+      if (!v) return; // véhicule inconnu : non compté dans les barres par zone
+      const entry = zoneEntry(zoneOf(v));
       entry.value += e.montant;
       entry.count += 1;
       entry.actifs.add(e.vehicleId);
@@ -144,7 +151,7 @@ export default function FuelManagement() {
 
     return { 
       total, count, avg, 
-      paymentData, vehicleData, zoneData,
+      paymentData, vehicleData, zoneData, unknownTotal, unknownCount, knownTotal: total - unknownTotal,
       monthlyData, brandData, typeData
     };
   }, [fuelExpenses, vehicles]);
@@ -154,7 +161,7 @@ export default function FuelManagement() {
 
   const buildFuelExpenseFromRow = (row: Record<string, unknown>, index: number): ExpenseRecord | null => {
     const plate = getCell(row, ['immatriculation', 'numero_immatriculation', 'plaque', 'vehicule', 'véhicule']);
-    const vehicle = vehicles.find((v) => v.numero_immatriculation.toLowerCase() === plate.toLowerCase());
+    const vehicle = findVehicleByPlate(vehicles, plate);
     const montant = parseAmount(getCell(row, ['montant', 'cout', 'coût', 'prix', 'amount']));
     if (!montant) return null;
     const rawNotes = getCell(row, ['notes', 'observation', 'observations']);
@@ -162,6 +169,7 @@ export default function FuelManagement() {
     return {
       id: 'e-fuel-import-' + Date.now() + '-' + index,
       vehicleId: vehicle?.id || '',
+      vehicule_libre: vehicle ? '' : plate,
       date: getCell(row, ['date']) || new Date().toISOString().slice(0, 10),
       categorie: 'Carburant',
       libelle: getCell(row, ['libelle', 'libellé', 'description']) || 'Plein carburant',
@@ -188,7 +196,7 @@ export default function FuelManagement() {
   };
 
   const confirmImport = () => {
-    importExpenseRecords([...expenseRecords, ...importPreview]);
+    importExpenseRecords(importPreview);
     setImportMessage(`${importPreview.length} plein(s) importé(s) avec succès.`);
     setImportPreview([]);
   };
@@ -334,6 +342,9 @@ export default function FuelManagement() {
               </BarChart>
             </ResponsiveContainer>
           </div>
+          {stats.unknownCount > 0 && (
+            <p className="mt-3 text-[11px] text-slate-400">Non affiché : {formatFCFA(stats.unknownTotal)} ({stats.unknownCount} plein(s)) sans véhicule du parc identifié (inconnu ou hors parc).</p>
+          )}
         </div>
 
         {/* Histogramme des consommations par centre (zone de travail) */}
@@ -360,7 +371,7 @@ export default function FuelManagement() {
                       return (
                         <div className="rounded-lg border border-slate-200 bg-white p-3 text-xs shadow-md">
                           <p className="mb-1 font-bold text-slate-800">{z.name}</p>
-                          <p>Consommation : <strong>{formatFCFA(z.value)}</strong> ({stats.total > 0 ? Math.round((z.value / stats.total) * 100) : 0}%)</p>
+                          <p>Consommation : <strong>{formatFCFA(z.value)}</strong> ({stats.knownTotal > 0 ? Math.round((z.value / stats.knownTotal) * 100) : 0}%)</p>
                           <p>{z.count} dépense(s) carburant</p>
                           <p>{z.affectes} véhicule(s) affecté(s) · {z.actifs} avec dépense</p>
                           {z.actifs > 0 && <p>Moyenne : {formatFCFA(z.moyenne)} / véhicule</p>}
@@ -380,9 +391,12 @@ export default function FuelManagement() {
           )}
           {stats.total > 0 && stats.zoneData.length > 0 && (
             <div className="mt-3 rounded-lg bg-emerald-50 p-3 text-xs text-emerald-800">
-              <strong>Centre le plus consommateur :</strong> {stats.zoneData[0].name} — {formatFCFA(stats.zoneData[0].value)} ({Math.round((stats.zoneData[0].value / stats.total) * 100)}% du total), {stats.zoneData[0].affectes} véhicule(s) affecté(s).
+              <strong>Centre le plus consommateur :</strong> {stats.zoneData[0].name} — {formatFCFA(stats.zoneData[0].value)} ({stats.knownTotal > 0 ? Math.round((stats.zoneData[0].value / stats.knownTotal) * 100) : 0}% du total identifié), {stats.zoneData[0].affectes} véhicule(s) affecté(s).
               {stats.zoneData.some(z => z.name === 'Non renseigné' && z.value > 0) && <> « Non renseigné » regroupe les véhicules dont la fiche n'indique pas de zone de travail.</>}
             </div>
+          )}
+          {stats.unknownCount > 0 && (
+            <p className="mt-3 text-[11px] text-slate-400">Non affiché : {formatFCFA(stats.unknownTotal)} ({stats.unknownCount} plein(s)) sans véhicule du parc identifié (inconnu ou hors parc).</p>
           )}
         </div>
       </div>

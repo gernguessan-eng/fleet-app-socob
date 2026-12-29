@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { useVehicles } from '../store/VehicleStore';
 import { usePersistedState } from '../hooks/usePersistedState';
 import SortDateButton, { type SortOrder } from './SortDateButton';
@@ -10,7 +10,7 @@ import {
 } from 'lucide-react';
 import DeleteGuardButton from './DeleteGuardButton';
 import SelectWithOther from './SelectWithOther';
-import { exportRowsToExcel } from '../utils/excelIO';
+import { exportRowsToExcel, getCell, parseAmount, readTabularFile, findVehicleByPlate } from '../utils/excelIO';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, PieChart, Pie, Cell, LabelList } from 'recharts';
 import SearchableSelect from './SearchableSelect';
 import ResetFiltersButton from './ResetFiltersButton';
@@ -198,6 +198,64 @@ export default function Pneumatique() {
   const COLORS = ['#10b981', '#f59e0b', '#ef4444', '#94a3b8'];
   const MARQUE_COLORS = ['#6366f1', '#0ea5e9', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6', '#ec4899', '#14b8a6', '#f97316', '#64748b', '#84cc16', '#a855f7'];
 
+  // ── Import Excel / CSV (mêmes colonnes que l'export) ──
+  const [importMessage, setImportMessage] = useState('');
+  const [importPreview, setImportPreview] = useState<PneumatiqueRecord[]>([]);
+  const positionFromLabel = (raw: string): PneumatiqueRecord['position'] => {
+    const t = raw.trim().toLowerCase();
+    const byLabel = (Object.keys(POSITION_LABEL) as PneumatiqueRecord['position'][]).find(k => k.toLowerCase() === t || (POSITION_LABEL[k] || '').toLowerCase() === t);
+    if (byLabel) return byLabel;
+    if (t.includes('secours')) return 'Secours';
+    const av = t.includes('avant') || t.startsWith('av'); const ar = t.includes('arri') || t.startsWith('ar');
+    const g = t.includes('gauche') || t.endsWith('g'); const d = t.includes('droit') || t.endsWith('d');
+    if (av) return g ? 'AVG' : d ? 'AVD' : 'AVG';
+    if (ar) return g ? 'ARG' : d ? 'ARD' : 'ARG';
+    return 'AVG';
+  };
+  const buildPneuFromRow = (row: Record<string, unknown>, index: number): PneumatiqueRecord | null => {
+    const plate = getCell(row, ['immatriculation', 'numero_immatriculation', 'plaque', 'véhicule', 'vehicule']);
+    const vehicle = findVehicleByPlate(vehicles, plate);
+    if (!vehicle) return null; // un pneu doit être rattaché à un véhicule du parc
+    const etatRaw = getCell(row, ['état', 'etat']);
+    const etats: PneumatiqueRecord['etat'][] = ['Bon', 'Usure modérée', 'À remplacer', 'Remplacé'];
+    const kmActuel = parseAmount(getCell(row, ['km actuel', 'km_actuel']));
+    const usure = getCell(row, ['usure (mm)', 'usure_mm', 'usure']);
+    return {
+      id: 'pn-import-' + Date.now() + '-' + index,
+      vehicleId: vehicle.id,
+      position: positionFromLabel(getCell(row, ['position'])),
+      marque: getCell(row, ['marque']),
+      modele: getCell(row, ['modèle', 'modele']),
+      dimension: getCell(row, ['dimension']),
+      date_montage: getCell(row, ['date de montage', 'date_montage', 'date']) || new Date().toISOString().slice(0, 10),
+      km_montage: parseAmount(getCell(row, ['km au montage', 'km_montage'])),
+      km_actuel: kmActuel || undefined,
+      usure_mm: usure ? parseAmount(usure) : undefined,
+      cout_unitaire: parseAmount(getCell(row, ['coût unitaire (fcfa)', 'cout unitaire (fcfa)', 'cout_unitaire', 'coût unitaire'])),
+      main_oeuvre: parseAmount(getCell(row, ["main d'œuvre (fcfa)", "main d'oeuvre (fcfa)", 'main_oeuvre', "main d'œuvre"])),
+      etat: etats.find(e => e.toLowerCase() === etatRaw.toLowerCase()) || 'Bon',
+      fournisseur: getCell(row, ['fournisseur']),
+      observations: getCell(row, ['observations', 'notes']),
+    };
+  };
+  const processImportFile = async (file: File) => {
+    setImportMessage('Traitement du fichier en cours...'); setImportPreview([]);
+    try {
+      const rows = await readTabularFile(file);
+      const imported = rows.map((r, i) => buildPneuFromRow(r, i)).filter((x): x is PneumatiqueRecord => Boolean(x));
+      const ignored = rows.length - imported.length;
+      setImportPreview(imported);
+      setImportMessage(imported.length > 0
+        ? `${imported.length} pneu(x) valide(s) détecté(s)${ignored > 0 ? ` — ${ignored} ligne(s) ignorée(s) (immatriculation absente ou inconnue du parc)` : ''}.`
+        : 'Aucune ligne valide : la colonne « Véhicule » (ou « Immatriculation ») doit correspondre à un véhicule du parc.');
+    } catch (error) { setImportMessage('Erreur : ' + (error as Error).message); }
+  };
+  const confirmImport = () => {
+    setPneus(prev => [...prev, ...importPreview]);
+    setImportMessage(`${importPreview.length} pneu(x) importé(s) avec succès.`);
+    setImportPreview([]);
+  };
+
   const handleSave = (data: Omit<PneumatiqueRecord, 'id'>, id?: string) => {
     if (id) {
       setPneus(pneus.map(p => p.id === id ? { ...p, ...data } : p));
@@ -217,11 +275,19 @@ export default function Pneumatique() {
         </div>
         <div className="flex gap-2">
           <button onClick={() => { setEditPneuId(null); setShowForm(true); }} className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-emerald-700"><Plus className="h-4 w-4" /> Ajouter</button>
-          <label className="inline-flex items-center justify-center rounded-lg border border-slate-300 bg-white p-2 text-slate-600 hover:bg-slate-50 cursor-pointer" title="Importer"><Upload className="h-4 w-4" /><input type="file" accept=".csv,.xls,.xlsx" className="hidden" onChange={() => {}} /></label>
+          <label className="inline-flex items-center justify-center rounded-lg border border-slate-300 bg-white p-2 text-slate-600 hover:bg-slate-50 cursor-pointer" title="Importer"><Upload className="h-4 w-4" /><input type="file" accept=".csv,.xls,.xlsx" className="hidden" onChange={(event) => { const f = event.target.files?.[0]; if (f) processImportFile(f); event.target.value = ''; }} /></label>
           <button onClick={exportExcel} disabled={filtered.length === 0} className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-40" title="Exporter la liste affichée vers Excel"><Download className="h-4 w-4" /> Exporter</button>
           <button onClick={() => window.print()} className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-600 hover:bg-slate-50"><Printer className="h-4 w-4" /> Imprimer</button>
         </div>
       </div>
+
+      {importMessage && <p className="rounded-lg bg-slate-50 px-4 py-3 text-sm text-slate-600 print:hidden">{importMessage}</p>}
+      {importPreview.length > 0 && (
+        <div className="flex items-center justify-between rounded-lg bg-emerald-50 px-4 py-3 print:hidden">
+          <span className="text-sm text-emerald-800">{importPreview.length} pneu(x) prêt(s)</span>
+          <button onClick={confirmImport} className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700">Confirmer l'import</button>
+        </div>
+      )}
 
       {/* Seuil d'alerte — critères activables, comme dans le Plan de réforme : cocher un
           critère filtre la liste de pneus tout en dessous (et les graphiques la suivent). */}

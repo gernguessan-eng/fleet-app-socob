@@ -331,17 +331,25 @@ export default function Dashboard() {
   const totalExp = fe.reduce((s, e) => s + e.montant, 0);
   const vehicleById = useMemo(() => new Map(vehicles.map(v => [v.id, v])), [vehicles]);
   // Zone de travail d'une dépense = case « Zone de travail » de la fiche du véhicule concerné.
+  const UNKNOWN_ZONE = 'Véhicule inconnu';
   const zoneOfExpense = (e: { vehicleId: string; vehicule_libre?: string }) => {
     const v = vehicleById.get(e.vehicleId);
     if (v) return zoneTravailOf(v);
-    return e.vehicule_libre?.trim() ? 'Hors parc (saisie libre)' : 'Véhicule inconnu';
+    return e.vehicule_libre?.trim() ? 'Hors parc (saisie libre)' : UNKNOWN_ZONE;
   };
   const expenseByZone = useMemo(() => {
     const m = new Map<string, { value: number; count: number }>();
     fe.forEach(e => { const z = zoneOfExpense(e); const c = m.get(z) || { value: 0, count: 0 }; m.set(z, { value: c.value + e.montant, count: c.count + 1 }); });
-    return Array.from(m.entries()).map(([name, x]) => ({ name, ...x })).sort((a, b) => b.value - a.value);
+    // Les dépenses sans véhicule identifié (« Véhicule inconnu ») sont écartées des barres :
+    // elles écrasaient l'échelle et faussaient la lecture. Leur montant reste signalé en note.
+    const unknown = m.get(UNKNOWN_ZONE) || { value: 0, count: 0 };
+    m.delete(UNKNOWN_ZONE);
+    const rows = Array.from(m.entries()).map(([name, x]) => ({ name, ...x })).sort((a, b) => b.value - a.value);
+    return { rows, unknown };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fe, vehicleById]);
+  const expenseZoneRows = expenseByZone.rows;
+  const expenseZoneTotal = expenseZoneRows.reduce((a, z) => a + z.value, 0);
   // NB: les coûts de maintenance ne sont plus ajoutés séparément ici — depuis la fusion
   // Historique Maintenance ↔ Dépenses, chaque intervention avec un coût existe déjà comme
   // dépense (catégorie "Entretien") et est donc déjà comptée dans totalExp.
@@ -750,23 +758,26 @@ export default function Dashboard() {
         <div className={`rounded-xl border border-slate-200 bg-white p-6 shadow-sm ${hiddenKpis.has('Dépenses / Zone de travail') ? 'print:hidden' : ''}`}>
           <h3 className="mb-1 text-lg font-semibold text-slate-800">Dépenses / Zone de travail</h3>
           <p className="mb-4 text-[11px] text-slate-400">Dépenses du menu Dépenses, regroupées selon la case « Zone de travail » du véhicule · cliquer sur une zone pour le détail</p>
-          {expenseByZone.length > 0 ? (
+          {expenseZoneRows.length > 0 ? (
             <div className="max-h-[260px] space-y-2 overflow-y-auto pr-1 print:max-h-none">
               {(() => {
-                const maxV = Math.max(...expenseByZone.map(z => z.value), 1);
-                return expenseByZone.map(z => (
+                const maxV = Math.max(...expenseZoneRows.map(z => z.value), 1);
+                return expenseZoneRows.map(z => (
                   <div key={z.name} onClick={() => setDetail({ kind: 'depenses-zone', key: z.name })} className="flex cursor-pointer items-center gap-2 rounded px-1 py-0.5 hover:bg-emerald-50" title={`${z.name} : ${fmtKPI(z.value)} (${z.count} dépense(s)) — cliquer pour le détail`}>
                     <span className="w-[120px] flex-shrink-0 truncate text-[11px] text-slate-600">{z.name}</span>
                     <div className="h-[18px] flex-1 rounded bg-slate-100">
                       <div className="h-full rounded bg-emerald-500" style={{ width: `${Math.max(3, (z.value / maxV) * 100)}%` }} />
                     </div>
                     <span className="w-[96px] flex-shrink-0 text-right text-[11px] font-bold text-slate-700">{fmtKPI(z.value)}</span>
-                    <span className="w-9 flex-shrink-0 text-right text-[10px] text-slate-400">{totalExp > 0 ? Math.round((z.value / totalExp) * 100) : 0}%</span>
+                    <span className="w-9 flex-shrink-0 text-right text-[10px] text-slate-400">{expenseZoneTotal > 0 ? Math.round((z.value / expenseZoneTotal) * 100) : 0}%</span>
                   </div>
                 ));
               })()}
             </div>
           ) : <p className="text-sm text-slate-400">—</p>}
+          {expenseByZone.unknown.count > 0 && (
+            <p className="mt-3 border-t border-slate-100 pt-2 text-[11px] text-slate-400">Non affiché : {fmtKPI(expenseByZone.unknown.value)} ({expenseByZone.unknown.count} dépense(s)) sans véhicule identifié — à rattacher dans le menu Dépenses.</p>
+          )}
         </div>
         <div className={`rounded-xl border border-slate-200 bg-white p-6 shadow-sm ${hiddenKpis.has('Dépenses par Catégorie') ? 'print:hidden' : ''}`}>
           <h3 className="mb-4 text-lg font-semibold text-slate-800">Dépenses par Catégorie</h3>

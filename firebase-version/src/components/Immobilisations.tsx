@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { useVehicles } from '../store/VehicleStore';
 import { usePersistedState } from '../hooks/usePersistedState';
 import { Plus, Printer, Search, Pencil, X, AlertTriangle, Upload, Info } from 'lucide-react';
+import { getCell, parseAmount, readTabularFile, findVehicleByPlate } from '../utils/excelIO';
 import DeleteGuardButton from './DeleteGuardButton';
 import SortDateButton, { type SortOrder } from './SortDateButton';
 import type { ImmobilisationRecord } from '../types/immobilisations';
@@ -28,7 +29,7 @@ const STATUT_COLORS: Record<string, string> = {
 export default function Immobilisations() {
   // Source unique de vérité : le store central (plus de localStorage local à
   // ce composant), pour que Véhicules et Tableau de bord soient toujours à jour.
-  const { vehicles, immobilisations: records, addImmobilisation, updateImmobilisation, deleteImmobilisation } = useVehicles();
+  const { vehicles, immobilisations: records, addImmobilisation, updateImmobilisation, deleteImmobilisation, importImmobilisations } = useVehicles();
   const [showForm, setShowForm] = usePersistedState('fleetgest_draft_immob_form_open', false);
   const [editRecordId, setEditRecordId] = usePersistedState<string | null>('fleetgest_draft_immob_edit_id', null);
   const [search, setSearch] = usePersistedState('fleetgest_filter_immob_search', '');
@@ -67,6 +68,49 @@ export default function Immobilisations() {
     return { enCours, termines, dureeMoyenne, coutTotal };
   }, [records]);
 
+  // ── Import Excel / CSV ──
+  // Colonnes : Immatriculation | Garage | Date entrée | Date sortie prévue | Date sortie réelle | Travaux | Statut | Coût estimé | Coût final | Observations
+  const [importMessage, setImportMessage] = useState('');
+  const [importPreview, setImportPreview] = useState<ImmobilisationRecord[]>([]);
+  const buildImmoFromRow = (row: Record<string, unknown>, index: number): ImmobilisationRecord | null => {
+    const plate = getCell(row, ['immatriculation', 'numero_immatriculation', 'plaque', 'véhicule', 'vehicule']);
+    const vehicle = findVehicleByPlate(vehicles, plate);
+    if (!vehicle) return null; // une immobilisation doit être rattachée à un véhicule du parc
+    const statuts: ImmobilisationRecord['statut'][] = ['En cours', 'Terminé', 'En attente pièces'];
+    const statutRaw = getCell(row, ['statut']);
+    const dateSortieReelle = getCell(row, ['date sortie réelle', 'date sortie reelle', 'date_sortie_reelle', 'date de sortie']);
+    return {
+      id: 'imm-import-' + Date.now() + '-' + index,
+      vehicleId: vehicle.id,
+      garage: getCell(row, ['garage']),
+      date_entree: getCell(row, ['date entrée', 'date entree', 'date_entree', 'date']) || new Date().toISOString().slice(0, 10),
+      date_sortie_prevue: getCell(row, ['date sortie prévue', 'date sortie prevue', 'date_sortie_prevue']),
+      date_sortie_reelle: dateSortieReelle,
+      travaux: getCell(row, ['travaux', 'description']),
+      statut: statuts.find(x => x.toLowerCase() === statutRaw.toLowerCase()) || (dateSortieReelle ? 'Terminé' : 'En cours'),
+      cout_estime: parseAmount(getCell(row, ['coût estimé', 'cout estime', 'cout_estime'])),
+      cout_final: parseAmount(getCell(row, ['coût final', 'cout final', 'cout_final'])),
+      observations: getCell(row, ['observations', 'notes']),
+    };
+  };
+  const processImportFile = async (file: File) => {
+    setImportMessage('Traitement du fichier en cours...'); setImportPreview([]);
+    try {
+      const rows = await readTabularFile(file);
+      const imported = rows.map((r, i) => buildImmoFromRow(r, i)).filter((x): x is ImmobilisationRecord => Boolean(x));
+      const ignored = rows.length - imported.length;
+      setImportPreview(imported);
+      setImportMessage(imported.length > 0
+        ? `${imported.length} dossier(s) valide(s) détecté(s)${ignored > 0 ? ` — ${ignored} ligne(s) ignorée(s) (immatriculation absente ou inconnue du parc)` : ''}.`
+        : 'Aucune ligne valide : la colonne « Immatriculation » doit correspondre à un véhicule du parc.');
+    } catch (error) { setImportMessage('Erreur : ' + (error as Error).message); }
+  };
+  const confirmImport = () => {
+    importImmobilisations(importPreview);
+    setImportMessage(`${importPreview.length} dossier(s) importé(s) avec succès.`);
+    setImportPreview([]);
+  };
+
   const handleSave = (data: Omit<ImmobilisationRecord, 'id'>, id?: string) => {
     if (id) updateImmobilisation(id, data);
     else addImmobilisation({ ...data, id: 'imm' + Date.now() });
@@ -83,10 +127,18 @@ export default function Immobilisations() {
         <div><h2 className="text-2xl font-bold text-slate-900">Suivi des Immo-Garages Extérieurs</h2><p className="mt-1 text-sm text-slate-500">Suivi des véhicules en garage : durée, travaux, coûts</p></div>
         <div className="flex gap-2">
           <button onClick={() => { setEditRecordId(null); setShowForm(true); }} className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-emerald-700"><Plus className="h-4 w-4" /> Nouvelle entrée</button>
-          <label className="inline-flex items-center justify-center rounded-lg border border-slate-300 bg-white p-2 text-slate-600 hover:bg-slate-50 cursor-pointer" title="Importer"><Upload className="h-4 w-4" /><input type="file" accept=".csv,.xls,.xlsx" className="hidden" onChange={() => {}} /></label>
+          <label className="inline-flex items-center justify-center rounded-lg border border-slate-300 bg-white p-2 text-slate-600 hover:bg-slate-50 cursor-pointer" title="Importer"><Upload className="h-4 w-4" /><input type="file" accept=".csv,.xls,.xlsx" className="hidden" onChange={(event) => { const f = event.target.files?.[0]; if (f) processImportFile(f); event.target.value = ''; }} /></label>
           <button onClick={() => window.print()} className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-600 hover:bg-slate-50"><Printer className="h-4 w-4" /> Imprimer</button>
         </div>
       </div>
+
+      {importMessage && <p className="rounded-lg bg-slate-50 px-4 py-3 text-sm text-slate-600 print:hidden">{importMessage}</p>}
+      {importPreview.length > 0 && (
+        <div className="flex items-center justify-between rounded-lg bg-emerald-50 px-4 py-3 print:hidden">
+          <span className="text-sm text-emerald-800">{importPreview.length} dossier(s) prêt(s)</span>
+          <button onClick={confirmImport} className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700">Confirmer l'import</button>
+        </div>
+      )}
 
       <div className="flex items-start gap-2 rounded-lg border border-blue-100 bg-blue-50 px-4 py-3 text-xs text-blue-800 print:hidden">
         <Info className="mt-0.5 h-4 w-4 flex-shrink-0" />

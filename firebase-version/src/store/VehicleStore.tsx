@@ -87,6 +87,7 @@ interface VehicleContextType {
   addImmobilisation: (record: ImmobilisationRecord) => void;
   updateImmobilisation: (id: string, record: Partial<ImmobilisationRecord>) => void;
   deleteImmobilisation: (id: string) => void;
+  importImmobilisations: (records: ImmobilisationRecord[]) => void;
   addSinistre: (record: SinistreRecord) => void;
   updateSinistre: (id: string, record: Partial<SinistreRecord>) => void;
   deleteSinistre: (id: string) => void;
@@ -198,7 +199,11 @@ export function VehicleProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const importExpenseRecords = useCallback((records: ExpenseRecord[]) => {
-    setExpenseRecords((prev) => [...prev, ...records]);
+    // Ajoute uniquement les lignes dont l'id n'existe pas déjà (évite tout doublon).
+    setExpenseRecords((prev) => {
+      const ids = new Set(prev.map((e) => e.id));
+      return [...prev, ...records.filter((r) => !ids.has(r.id))];
+    });
   }, []);
 
   const importVehicles = useCallback((newVehicles: Vehicle[]) => {
@@ -238,6 +243,13 @@ export function VehicleProvider({ children }: { children: React.ReactNode }) {
     setImmobilisations((prev) => prev.filter((r) => r.id !== id));
   }, []);
 
+  const importImmobilisations = useCallback((records: ImmobilisationRecord[]) => {
+    setImmobilisations((prev) => {
+      const ids = new Set(prev.map((r) => r.id));
+      return [...prev, ...records.filter((r) => !ids.has(r.id))];
+    });
+  }, []);
+
   const addSinistre = useCallback((record: SinistreRecord) => {
     setSinistres((prev) => [...prev, record]);
   }, []);
@@ -251,7 +263,10 @@ export function VehicleProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const importSinistres = useCallback((records: SinistreRecord[]) => {
-    setSinistres((prev) => [...prev, ...records]);
+    setSinistres((prev) => {
+      const ids = new Set(prev.map((x) => x.id));
+      return [...prev, ...records.filter((r) => !ids.has(r.id))];
+    });
   }, []);
 
   const getDashboardStats = useCallback((): DashboardStats => {
@@ -421,6 +436,7 @@ export function VehicleProvider({ children }: { children: React.ReactNode }) {
       updateContact,
       deleteContact,
       addImmobilisation,
+      importImmobilisations,
       updateImmobilisation,
       deleteImmobilisation,
       addSinistre,
